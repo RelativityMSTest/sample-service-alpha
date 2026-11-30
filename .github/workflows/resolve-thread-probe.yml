@@ -1,0 +1,46 @@
+name: resolve-thread-probe
+# Which token permissions let a GitHub App installation token resolve a review thread (REL-1428735). Delete after the probe.
+on:
+  pull_request:
+    types: [synchronize]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: A, prs: write, contents: read }
+          - { name: B, prs: write, contents: write }
+          - { name: C, prs: read, contents: write }
+    name: probe-${{ matrix.name }} (pull-requests ${{ matrix.prs }}, contents ${{ matrix.contents }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve thread probe-${{ matrix.name }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "matrix permissions cannot be set per job; see the A/B/C jobs"
+  A:
+    runs-on: ubuntu-latest
+    permissions: { pull-requests: write, contents: read }
+    steps: &probe
+      - name: Resolve this job's thread
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          q='query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){reviewThreads(first:20){nodes{id isResolved viewerCanResolve comments(first:1){nodes{body}}}}}}}'
+          gh api graphql -f query="$q" -f o="${REPO%/*}" -f n="${REPO#*/}" -F p="$PR" \
+            --jq ".data.repository.pullRequest.reviewThreads.nodes[] | select(.comments.nodes[0].body | startswith(\"probe-$JOB\"))" > thread.json
+          cat thread.json
+          id=$(jq -r .id thread.json)
+          gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id="$id" && echo "RESULT $JOB: resolved" || echo "RESULT $JOB: refused"
+  B:
+    runs-on: ubuntu-latest
+    permissions: { pull-requests: write, contents: write }
+    steps: *probe
+  C:
+    runs-on: ubuntu-latest
+    permissions: { pull-requests: read, contents: write }
+    steps: *probe
